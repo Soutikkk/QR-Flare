@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Generate high-quality custom QR codes instantly with QR Generator Pro.">
+    <title>QR Generator Pro</title>
+    <!-- Use vanilla CSS from backend as requested -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <!-- Load modern typography -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+
+<body>
+    <div class="container">
+        <header>
+            <h1>QRFlare - QR Generator Pro</h1>
+            <h2></h2>
+            <p>Generate high-quality custom QR codes instantly</p>
+        </header>
+
+        <main>
+            <!-- Core Form accepts custom text/URL and Colors -->
+            <form id="qr-form" class="qr-form">
+                <div class="form-group">
+                    <label for="data">Text or URL</label>
+                    <input type="text" id="data" name="data" placeholder="https://example.com" required>
+                </div>
+
+                <div class="colors-group">
+                    <div class="form-group color-picker">
+                        <label for="fill_color">Fill Color</label>
+                        <!-- Color pickers instead of text input -->
+                        <input type="color" id="fill_color" name="fill_color" value="#000000">
+                    </div>
+
+                    <div class="form-group color-picker">
+                        <label for="back_color">Background</label>
+                        <input type="color" id="back_color" name="back_color" value="#ffffff">
+                    </div>
+                </div>
+
+                <!-- Friendly error message container -->
+                <div id="error-message" class="error-message" style="display: none;"></div>
+
+                <button type="submit" id="generate-btn" class="btn btn-primary">
+                    <span id="btn-text">Generate QR Code</span>
+                    <span id="loading-spinner" class="spinner" style="display: none;"></span>
+                </button>
+            </form>
+
+            <!-- Result area containing the image and download option, only displayed after generation -->
+            <div id="result-container" class="result-container" style="display: none;">
+                <h3>Your QR Code</h3>
+                <div class="qr-wrapper">
+                    <!-- Dynamic generated QR Code Image -->
+                    <img id="qr-preview" src="" alt="Generated QR Code">
+                </div>
+                <!-- Independent Download button to prevent preview redirect -->
+                <button type="button" id="download-btn" class="btn btn-secondary">Download PNG</button>
+            </div>
+        </main>
+
+        <footer>
+            <p>Built with <span class="highlight">Flask</span> & <span class="highlight">Python</span></p>
+        </footer>
+    </div>
+
+    <!-- Hidden form purely for downloading to leverage backend send_file properly -->
+    <form id="download-form" action="/" method="POST" style="display: none;">
+        <input type="hidden" name="data" id="dl-data">
+        <input type="hidden" name="fill_color" id="dl-fill">
+        <input type="hidden" name="back_color" id="dl-back">
+        <input type="hidden" name="download" value="true">
+    </form>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const form = document.getElementById('qr-form');
+            const resultContainer = document.getElementById('result-container');
+            const qrPreview = document.getElementById('qr-preview');
+            const errorMessage = document.getElementById('error-message');
+            const btnText = document.getElementById('btn-text');
+            const spinner = document.getElementById('loading-spinner');
+            const downloadBtn = document.getElementById('download-btn');
+
+            const dlData = document.getElementById('dl-data');
+            const dlFill = document.getElementById('dl-fill');
+            const dlBack = document.getElementById('dl-back');
+            const downloadForm = document.getElementById('download-form');
+
+            // Requirement: Maintain generated image preview on page reload
+            // Re-populate state fields based on sessionStorage
+            if (sessionStorage.getItem('qrData')) {
+                document.getElementById('data').value = sessionStorage.getItem('qrData');
+                document.getElementById('fill_color').value = sessionStorage.getItem('qrFill') || '#000000';
+                document.getElementById('back_color').value = sessionStorage.getItem('qrBack') || '#ffffff';
+
+                const cachedUri = sessionStorage.getItem('qrUrl');
+                if (cachedUri) {
+                    qrPreview.src = cachedUri;
+                    resultContainer.style.display = 'block';
+
+                    // Keep download payload synced
+                    dlData.value = sessionStorage.getItem('qrData');
+                    dlFill.value = sessionStorage.getItem('qrFill');
+                    dlBack.value = sessionStorage.getItem('qrBack');
+                }
+            }
+
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+
+                const formData = new FormData(form);
+                const dataVal = formData.get('data').trim();
+
+                if (!dataVal) {
+                    showError("Please enter text or a URL");
+                    return;
+                }
+
+                // UI Loading State Display
+                setLoading(true);
+                hideError();
+
+                try {
+                    // Force the fetch wrapper not to download, but to generate image Blob.
+                    formData.append('download', 'false');
+
+                    const response = await fetch('/', {
+                        method: 'POST',
+                        body: formData
+                    });
+
+                    if (!response.ok) {
+                        const errText = await response.text();
+                        // Error handling: fall back silently to default message or display specified text
+                        throw new Error(errText || "Failed to generate QR Code. Please check input text or URL.");
+                    }
+
+                    const blob = await response.blob();
+
+                    // Cleanup memory if existing blob was created mapped to our img source 
+                    if (qrPreview.src && qrPreview.src.startsWith('blob:')) {
+                        URL.revokeObjectURL(qrPreview.src);
+                    }
+
+                    const url = URL.createObjectURL(blob);
+                    qrPreview.src = url;
+
+                    // Hook active variable state so backend form uses verified variables for downloading exactly what is viewed
+                    dlData.value = dataVal;
+                    dlFill.value = formData.get('fill_color');
+                    dlBack.value = formData.get('back_color');
+
+                    // Requirement: Maintain generated image preview on page reload
+                    sessionStorage.setItem('qrData', dataVal);
+                    sessionStorage.setItem('qrFill', formData.get('fill_color'));
+                    sessionStorage.setItem('qrBack', formData.get('back_color'));
+
+                    // Reading the blob into base64 storage so the browser safely reinstantiates it upon reload
+                    const reader = new FileReader();
+                    reader.onloadend = () => {
+                        sessionStorage.setItem('qrUrl', reader.result);
+                        qrPreview.src = reader.result;
+                    };
+                    reader.readAsDataURL(blob);
+
+                    resultContainer.style.display = 'block';
+
+                    // Animate scroll slightly so user easily sees generated response
+                    setTimeout(() => {
+                        resultContainer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }, 50);
+
+                } catch (err) {
+                    showError(err.message);
+                } finally {
+                    setLoading(false);
+                }
+            });
+
+            // Action cleanly handles triggering download of image file without displaying using "as_attachment" route logic natively POST handling.
+            downloadBtn.addEventListener('click', () => {
+                downloadForm.submit();
+            });
+
+            function setLoading(isLoading) {
+                if (isLoading) {
+                    btnText.textContent = "Generating...";
+                    spinner.style.display = "inline-block";
+                    document.getElementById('generate-btn').disabled = true;
+                } else {
+                    btnText.textContent = "Generate QR Code";
+                    spinner.style.display = "none";
+                    document.getElementById('generate-btn').disabled = false;
+                }
+            }
+
+            function showError(msg) {
+                errorMessage.textContent = msg;
+                errorMessage.style.display = 'block';
+                resultContainer.style.display = 'none';
+            }
+
+            function hideError() {
+                errorMessage.style.display = 'none';
+            }
+        });
+    </script>
+</body>
+
+</html>
